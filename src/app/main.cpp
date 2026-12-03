@@ -1,5 +1,6 @@
 #include "app_context.hpp"
 #include "demo_director.hpp"
+#include "frame_recorder.hpp"
 
 #include <QCommandLineParser>
 #include <QGuiApplication>
@@ -83,8 +84,18 @@ int main(int argc, char* argv[]) {
                                       QStringLiteral("on|off"), QStringLiteral("on"));
     const QCommandLineOption demoOpt(
         QStringLiteral("demo"), QStringLiteral("Play a scripted 30 s demonstration sequence (loops until closed)."));
+    const QCommandLineOption recordOpt(
+        QStringLiteral("record"),
+        QStringLiteral("Record the window to an MP4 via GPU readback and ffmpeg (no screen capture), then exit."),
+        QStringLiteral("file.mp4"));
+    const QCommandLineOption recordSecondsOpt(QStringLiteral("record-seconds"),
+                                              QStringLiteral("Length of --record in seconds (default 30)."),
+                                              QStringLiteral("n"), QStringLiteral("30"));
+    const QCommandLineOption recordFpsOpt(QStringLiteral("record-fps"),
+                                          QStringLiteral("Frame rate of --record (default 60)."), QStringLiteral("n"),
+                                          QStringLiteral("60"));
     parser.addOptions({seedOpt, rateOpt, replayOpt, dbcOpt, canOpt, canLogOpt, benchOpt, shotOpt, msaaOpt, viewOpt,
-                       panelOpt, demoOpt});
+                       panelOpt, demoOpt, recordOpt, recordSecondsOpt, recordFpsOpt});
     parser.process(app);
 
     const bool hasCan = parser.isSet(canOpt) || parser.isSet(canLogOpt);
@@ -109,6 +120,7 @@ int main(int argc, char* argv[]) {
     options.seed = parser.value(seedOpt).toULongLong();
     options.publishRateHz = parser.value(rateOpt).toInt();
     options.replayPath = parser.value(replayOpt);
+    options.denseTraffic = parser.isSet(demoOpt);
     options.dbcPath = parser.value(dbcOpt);
     options.canInterface = parser.value(canOpt);
     options.canLogPath = parser.value(canLogOpt);
@@ -119,6 +131,12 @@ int main(int argc, char* argv[]) {
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
         return 2;
+    }
+
+    // Declared before the engine so it is destroyed after the window and its render thread.
+    std::unique_ptr<rvn::FrameRecorder> recorder;
+    if (parser.isSet(recordOpt)) {
+        recorder = std::make_unique<rvn::FrameRecorder>(parser.value(recordOpt), parser.value(recordFpsOpt).toInt());
     }
 
     QQmlApplicationEngine engine;
@@ -149,6 +167,8 @@ int main(int argc, char* argv[]) {
     std::unique_ptr<rvn::DemoDirector> demo;
     if (parser.isSet(demoOpt)) {
         demo = std::make_unique<rvn::DemoDirector>(*context->vehicle(), options.publishRateHz, true);
+        QObject::connect(demo.get(), &rvn::DemoDirector::viewToggleRequested, window,
+                         [window] { QMetaObject::invokeMethod(window, "toggleView"); });
         demo->start();
     }
 
@@ -172,7 +192,24 @@ int main(int argc, char* argv[]) {
         });
     }
 
-    const int rc = QGuiApplication::exec();
+    if (recorder) {
+        recorder->attach(window);
+        const int seconds = std::max(1, parser.value(recordSecondsOpt).toInt());
+        // Start once shaders are compiled and the first uploads are done.
+        QTimer::singleShot(600, recorder.get(), &rvn::FrameRecorder::start);
+        QTimer::singleShot(600 + seconds * 1000, &app, [&recorder] {
+            recorder->stop();
+            QCoreApplication::quit();
+        });
+    }
+
+    int rc = QGuiApplication::exec();
+    if (recorder) {
+        const bool ok = recorder->finish();
+        std::fprintf(ok ? stdout : stderr, "%s %d frames (%d dropped)\n", ok ? "recorded" : "recording failed after",
+                     recorder->framesWritten(), recorder->framesDropped());
+        rc = ok ? rc : 1;
+    }
     engine.clearComponentCache();
     return rc;
 }

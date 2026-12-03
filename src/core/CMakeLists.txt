@@ -7,6 +7,7 @@ add_library(rvn_core STATIC
     process_stats.cpp
     replay_source.cpp
     road.cpp
+    camera.cpp
     scene_geometry.cpp
     telemetry_consumer.cpp
     telemetry_csv.cpp

@@ -5,6 +5,7 @@
 //
 // Each benchmark runs 7 repetitions of a time-boxed batch and reports the MEDIAN ns/op, which
 // is robust against the occasional scheduler hiccup that would poison a mean.
+#include "camera.hpp"
 #include "drive_simulator.hpp"
 #include "frame_stats.hpp"
 #include "scene_geometry.hpp"
@@ -183,6 +184,32 @@ int main() {
             MeshBuilder mb(verts, {});
             appendVehicleMesh(mb, {}, VehicleAppearance{});
         },
+        "legacy flat car mesh");
+
+    // The 3D path: camera, culled + shaded + fogged solids sorted with roadside posts.
+    std::vector<SolidCar> cars;
+    for (std::size_t i = 0; i < frame.objectCount; ++i) {
+        cars.push_back(solidCarFor(frame.objects[i]));
+    }
+    cars.push_back(SolidCar{Pose2{{frame.x, frame.y}, static_cast<double>(frame.heading)}, VehicleAppearance{}});
+    std::vector<Vec2> posts;
+    std::vector<ColoredVertex3> solids;
+    solids.reserve(8 * 1024);
+    std::size_t solidVerts = 0;
+    const Vec2 egoPos{frame.x, frame.y};
+    bench(
+        "3D frame: Camera + posts + buildSceneSolids (9 cars)",
+        [&] {
+            const Camera cam(Pose2{egoPos, static_cast<double>(frame.heading)}, egoPos, CameraParams{});
+            SolidShading shading;
+            shading.eye = cam.eye();
+            posts.clear();
+            roadsidePosts(sim.road(), static_cast<double>(frame.roadS) - 30.0, static_cast<double>(frame.roadS) + 260.0,
+                          25.0, posts);
+            solids.clear();
+            buildSceneSolids(cars, posts, egoPos, shading, solids);
+            solidVerts = solids.size();
+        },
         "per frame");
 
     FrameStats fs(240);
@@ -203,6 +230,8 @@ int main() {
                 spscMops / mutexMops);
     std::printf("\nRoad mesh: %zu vertices (%.0f KB) per rebuild\n", roadVerts,
                 static_cast<double>(roadVerts * sizeof(ColoredVertex)) / 1024.0);
+    std::printf("3D solids: %zu vertices (%.0f KB) per frame\n", solidVerts,
+                static_cast<double>(solidVerts * sizeof(ColoredVertex3)) / 1024.0);
     std::printf("sizeof(TelemetrySample) = %zu bytes; sample queue = %.1f MB\n", sizeof(TelemetrySample),
                 static_cast<double>(sizeof(TelemetryWorker::SampleQueue)) / (1024.0 * 1024.0));
     return 0;

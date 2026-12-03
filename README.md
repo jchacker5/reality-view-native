@@ -9,7 +9,10 @@
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-3d7bff)
 ![Qt 6](https://img.shields.io/badge/Qt-6.8%2B-3ecf8e)
 
-<img src="docs/media/demo.gif" alt="Reality View Native 30-second demo: Autopilot driving in traffic, Q left lane change, S manual takeover, 4 kHz telemetry with unchanged frame rate, and a 3 s producer stall showing the Telemetry stale banner while rendering continues" width="900">
+<img src="docs/media/demo.gif" alt="Reality View Native 30-second demo: a perspective chase camera behind the ego car on a three-lane highway with solid 3D traffic, a left lane change with the planned path leading into the new lane, a manual takeover, 4 kHz telemetry with an unchanged 120 fps, a 3 s producer stall with the Telemetry stale banner, and a camera flight up to the top-down map and back" width="900">
+
+**Video:** [full app, 60 fps (MP4)](docs/media/demo.mp4) · [3D view only (MP4)](docs/media/demo-3d.mp4).
+Both were recorded by the app itself (`--record`), not by screen capture.
 
 </div>
 
@@ -24,10 +27,16 @@ for every performance claim.
 
 ## What it does
 
-- **Real-time vehicle visualization** rendered straight into the Qt Quick scene graph (no
-  QPainter, no Canvas). It draws a heading-up chase camera with a perspective tilt, a procedural
-  three-lane highway, traffic, the planned-path ribbon, a fading trail, and the ego car with
-  steered wheels, brake lights and blinking turn signals.
+- **Real-time 3D vehicle visualization** rendered straight into the Qt Quick scene graph, with
+  no QPainter, no Canvas and no 3D engine. A perspective chase camera is a single matrix on a
+  scene-graph transform node, and the GPU does the projection. The scene has:
+  - low-poly cars with baked lighting, soft shadows and distance fog, sorted back to front on
+    the CPU
+  - a procedural three-lane highway with roadside posts and a hazy horizon
+  - a planned-path ribbon that leads into the target lane during a lane change
+  - an ego car with steered wheels, brake lights and blinking turn signals
+
+  The same camera flies continuously between the chase view and a top-down map.
 - **Simulated telemetry stack** on its own thread: a kinematic bicycle model, a driver-assist
   controller (pure-pursuit lane keeping plus IDM adaptive cruise), signal-triggered automatic
   lane changes, and background traffic that follows the same car-following law.
@@ -45,7 +54,10 @@ for every performance claim.
 - **Replay & CAN bus telemetry**: replay recorded CSVs (`--replay`), or decode CAN frames
   against a `.dbc` database from a recorded `candump` log (`--can-log`) or a live Linux
   SocketCAN interface (`--can vcan0`), with `rvn_can_tx` to generate or stream CAN traffic.
-- **Benchmarks, 12 test suites, sanitizers and CI** on Linux and macOS.
+- **In-app video recording** (`--record demo.mp4`): asynchronous GPU readback of the swapchain
+  into a fixed buffer pool, piped to ffmpeg. Only the app's own pixels are captured, and
+  rendering stays at 120 fps while it records.
+- **Benchmarks, 13 test suites, sanitizers and CI** on Linux and macOS.
 
 ## Measured performance
 
@@ -75,7 +87,7 @@ Hot paths (`rvn_bench`, median of 7):
 | Road projection, hinted vs brute force (20 km) | 226 ns vs 38 µs |
 | Consumer drain of 17 samples | 299 ns |
 | Road mesh rebuild, 800 m (26k vertices, every 150 m) | 101 µs |
-| Per-frame dynamic meshes (8 cars + ego) | 1.0 µs |
+| 3D frame: camera, culling, shading, fog, sort (9 cars + 24 posts, 1.6k vertices) | 9.8 µs |
 
 ## Quick start
 
@@ -104,9 +116,10 @@ ctest --preset dev
 | `--benchmark-seconds <n>` | Run, print frame statistics as JSON, exit |
 | `--screenshot <file.png>` | Save a screenshot after 3 s, exit |
 | `--msaa <0\|2\|4\|8>` | Multisample anti-aliasing (default 4) |
-| `--view <3d\|2d>` | Initial camera: tilted chase view or top-down |
+| `--view <3d\|2d>` | Initial camera: perspective chase view or top-down map |
 | `--panel <on\|off>` | Show the side panel, or the visualization only |
-| `--demo` | Play a scripted 30 s demo sequence (lane change, manual takeover, 4 kHz, 3 s stall) |
+| `--demo` | Play a scripted 30 s demo in dense traffic (lane change, manual takeover, 4 kHz, 3 s stall, 3D → 2D → 3D camera flight) |
+| `--record <file.mp4>` | Record the window via GPU readback and ffmpeg, then exit (`--record-seconds`, default 30; `--record-fps`, default 60). Needs `ffmpeg` on `PATH` (or `RVN_FFMPEG`) |
 
 **Keys:** `W`/`S` throttle and brake · `A`/`D` steer · `Space` Autopilot · `Q`/`E` lane change ·
 `[`/`]` cruise speed · `T` 2D/3D · `P` panel · `+`/`−` zoom · `R` reset.
@@ -153,7 +166,8 @@ discuss.
 | `tst_drive_simulator` | Lane keeping over 2 min within 0.5 m, ACC never closer than 2 m, lane change and auto-cancel, driver override, gear interlocks, determinism, bounded road memory on a long drive |
 | `tst_vehicle_model` | Braking never reverses, rate-limited steering, turning radius matches L / tan δ |
 | `tst_road` | Seed determinism, smoothness, hinted projection == brute force, trimming the passed road changes no results and keeps memory bounded on an endless drive |
-| `tst_scene_geometry` | Premultiplied alpha, floating origin keeps vertices small at 55 km, degenerate input yields no NaNs |
+| `tst_scene_geometry` | Premultiplied alpha, floating origin keeps vertices small at 55 km, degenerate input yields no NaNs; 3D solids are back-face culled, sorted far to near (cars and posts together), and fully fogged past the fog distance; soft shadows; the planned path eases into the target lane |
+| `tst_camera` | Top-down reproduces the map scale and anchor exactly; the GPU matrix agrees with the CPU projection; points behind the eye have w ≤ 0; the horizon is where far points converge; the car stays in frame through the whole 2D/3D flight |
 | `tst_telemetry_csv` | Bit-exact round trip; malformed input rejected with the right line number |
 | `tst_dbc` | Vector DBC parser, Intel `@1` & Motorola `@0` bit packing, extended IDs, `TelemetrySample` round trip, line-numbered errors |
 | `tst_can_source` | `candump` log replay and looping, malformed log errors, live `MemoryCanBus` → `TelemetryWorker` pipeline |

@@ -42,9 +42,15 @@ void DriveSimulator::resetState() {
         Agent a;
         a.id = static_cast<std::uint32_t>(i + 1);
         a.lane = i % lanes;
-        // Spread agents along the road; keep the ego's own lane clear for the first 80 m.
-        a.s = kStartS + 80.0 + static_cast<double>(i) * 55.0 + rng_.uniform(0.0, 20.0);
-        a.cruiseSpeed = rng_.uniform(24.0, 31.0) + (a.lane == lanes - 1 ? 2.5 : 0.0);
+        // Spread agents along the road ahead of the start.
+        a.s = kStartS + config_.trafficFirstM + static_cast<double>(i) * config_.trafficSpacingM +
+              rng_.uniform(0.0, 0.35 * config_.trafficSpacingM);
+        // Never spawn on top of (or right behind) the ego car in its own lane.
+        if (a.lane == middleLane && std::abs(a.s - kStartS) < 25.0) {
+            a.lane = (a.lane + 1) % lanes;
+        }
+        a.cruiseSpeed =
+            rng_.uniform(config_.trafficMinSpeedMps, config_.trafficMaxSpeedMps) + (a.lane == lanes - 1 ? 2.5 : 0.0);
         a.speed = a.cruiseSpeed * 0.9;
         a.phase = rng_.uniform(0.0, 2.0 * std::numbers::pi);
         agents_.push_back(a);
