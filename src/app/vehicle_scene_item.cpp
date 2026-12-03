@@ -7,6 +7,7 @@
 #include <QSGTransformNode>
 #include <QSGVertexColorMaterial>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <numbers>
@@ -18,9 +19,25 @@ constexpr double kRoadBehindM = 250.0;
 constexpr double kRoadAheadM = 550.0;
 constexpr double kRebuildDistanceM = 150.0;
 
+static_assert(sizeof(ColoredVertex) == sizeof(QSGGeometry::ColoredPoint2D));
+
+/// Position (x, y, z) + colour, matching ColoredVertex3. The vertex-colour material's shader
+/// takes a vec4 position, so the missing w defaults to 1.
+const QSGGeometry::AttributeSet& coloredPoint3DAttributes() {
+    static const QSGGeometry::Attribute attributes[] = {
+        QSGGeometry::Attribute::createWithAttributeType(0, 3, QSGGeometry::FloatType, QSGGeometry::PositionAttribute),
+        QSGGeometry::Attribute::createWithAttributeType(1, 4, QSGGeometry::UnsignedByteType,
+                                                        QSGGeometry::ColorAttribute),
+    };
+    static const QSGGeometry::AttributeSet set = {2, sizeof(ColoredVertex3), attributes};
+    return set;
+}
+
 /// One vertex-coloured triangle mesh in the scene graph.
-QSGGeometryNode* makeMeshNode(QSGGeometry::DataPattern pattern) {
-    auto* geometry = new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(), 0);
+QSGGeometryNode*
+makeMeshNode(QSGGeometry::DataPattern pattern,
+             const QSGGeometry::AttributeSet& attributes = QSGGeometry::defaultAttributes_ColoredPoint2D()) {
+    auto* geometry = new QSGGeometry(attributes, 0);
     geometry->setDrawingMode(QSGGeometry::DrawTriangles);
     geometry->setVertexDataPattern(pattern);
     auto* node = new QSGGeometryNode;
@@ -30,15 +47,15 @@ QSGGeometryNode* makeMeshNode(QSGGeometry::DataPattern pattern) {
     return node;
 }
 
-void upload(QSGGeometryNode* node, const std::vector<ColoredVertex>& vertices) {
+template <typename Vertex> void upload(QSGGeometryNode* node, const std::vector<Vertex>& vertices) {
     QSGGeometry* g = node->geometry();
+    Q_ASSERT(g->sizeOfVertex() == static_cast<int>(sizeof(Vertex)));
     const int count = static_cast<int>(vertices.size());
     if (g->vertexCount() != count) {
         g->allocate(count); // reallocates only when the size changes
     }
     if (count > 0) {
-        static_assert(sizeof(ColoredVertex) == sizeof(QSGGeometry::ColoredPoint2D));
-        std::memcpy(g->vertexData(), vertices.data(), vertices.size() * sizeof(ColoredVertex));
+        std::memcpy(g->vertexData(), vertices.data(), vertices.size() * sizeof(Vertex));
     }
     node->markDirty(QSGNode::DirtyGeometry);
 }
@@ -48,13 +65,13 @@ struct SceneRoot : QSGTransformNode {
     QSGGeometryNode* road = makeMeshNode(QSGGeometry::StaticPattern);
     QSGGeometryNode* plannedPath = makeMeshNode(QSGGeometry::StreamPattern);
     QSGGeometryNode* trail = makeMeshNode(QSGGeometry::StreamPattern);
-    QSGGeometryNode* traffic = makeMeshNode(QSGGeometry::StreamPattern);
-    QSGGeometryNode* ego = makeMeshNode(QSGGeometry::StreamPattern);
+    QSGGeometryNode* shadows = makeMeshNode(QSGGeometry::StreamPattern);
+    QSGGeometryNode* cars = makeMeshNode(QSGGeometry::StreamPattern, coloredPoint3DAttributes());
 
     SceneRoot() {
         // Draw order = child order (back to front).
         for (QSGNode* n : {static_cast<QSGNode*>(road), static_cast<QSGNode*>(plannedPath),
-                           static_cast<QSGNode*>(trail), static_cast<QSGNode*>(traffic), static_cast<QSGNode*>(ego)}) {
+                           static_cast<QSGNode*>(trail), static_cast<QSGNode*>(shadows), static_cast<QSGNode*>(cars)}) {
             appendChildNode(n);
             n->setFlag(QSGNode::OwnedByParent);
         }
@@ -67,6 +84,9 @@ VehicleSceneItem::VehicleSceneItem(QQuickItem* parent) : QQuickItem(parent) {
     setFlag(ItemHasContents, true);
     trail_.reserve(TelemetryConsumer::kTrailCapacity);
     scratch_.reserve(32 * 1024);
+    solids_.reserve(4 * 1024);
+    cars_.reserve(kMaxTrackedObjects + 1);
+    posts_.reserve(kMaxSceneSolids);
 }
 
 VehicleSceneItem::~VehicleSceneItem() = default;
@@ -94,6 +114,7 @@ void VehicleSceneItem::setPixelsPerMeter(double ppm) {
     }
     pixelsPerMeter_ = ppm;
     emit pixelsPerMeterChanged();
+    updateHorizon();
     update();
 }
 
@@ -104,6 +125,7 @@ void VehicleSceneItem::setEgoAnchorY(double y) {
     }
     egoAnchorY_ = y;
     emit egoAnchorYChanged();
+    updateHorizon();
     update();
 }
 
@@ -114,6 +136,41 @@ void VehicleSceneItem::setShowTrail(bool show) {
     showTrail_ = show;
     emit showTrailChanged();
     update();
+}
+
+void VehicleSceneItem::setTilt(double tilt) {
+    tilt = std::clamp(tilt, 0.0, 1.0);
+    if (qFuzzyCompare(tilt + 1.0, tilt_ + 1.0)) {
+        return;
+    }
+    tilt_ = tilt;
+    emit tiltChanged();
+    updateHorizon();
+    update();
+}
+
+CameraParams VehicleSceneItem::cameraParams() const {
+    CameraParams p;
+    p.viewportWidth = width();
+    p.viewportHeight = height();
+    p.tilt = tilt_;
+    p.pixelsPerMeter = pixelsPerMeter_;
+    p.egoAnchorY = egoAnchorY_;
+    return p;
+}
+
+void VehicleSceneItem::updateHorizon() {
+    // The horizon depends only on the camera rig, not on where the car is.
+    const double y = Camera(Pose2{}, Vec2{}, cameraParams()).horizonY();
+    if (!qFuzzyCompare(y + 1e6, horizonY_ + 1e6)) {
+        horizonY_ = y;
+        emit horizonYChanged();
+    }
+}
+
+void VehicleSceneItem::geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry) {
+    QQuickItem::geometryChange(newGeometry, oldGeometry);
+    updateHorizon();
 }
 
 void VehicleSceneItem::snapshot() {
@@ -160,8 +217,11 @@ QSGNode* VehicleSceneItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
     // 2. Planned path, only while the driver-assist stack is steering.
     scratch_.clear();
     if (sample_.autopilot == AutopilotState::Active) {
-        const double laneCenter = road_->laneCenterOffset(sample_.lane);
-        buildPlannedPathMesh(*road_, egoS + 2.0, 70.0, laneCenter, origin_, Rgba{61, 123, 255, 150}, scratch_);
+        const double lateral = road_->laneCenterOffset(sample_.lane) + static_cast<double>(sample_.laneOffsetM);
+        const int target = plannedLane(sample_.lane, static_cast<double>(sample_.laneOffsetM), sample_.turnSignal,
+                                       road_->params().laneCount);
+        buildPlannedPathMesh(*road_, egoS + 2.0, 70.0, lateral, road_->laneCenterOffset(target), 32.0, origin_,
+                             Rgba{61, 123, 255, 150}, scratch_);
     }
     upload(root->plannedPath, scratch_);
 
@@ -172,38 +232,46 @@ QSGNode* VehicleSceneItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
     }
     upload(root->trail, scratch_);
 
-    // 4. Traffic.
-    scratch_.clear();
-    buildTrackedObjectsMesh(std::span<const TrackedObject>(sample_.objects.data(), sample_.objectCount), origin_,
-                            scratch_);
-    upload(root->traffic, scratch_);
+    // 4. Camera. One matrix maps floating-origin metres straight to pixels; see Camera.
+    const Pose2 egoPose{ego, static_cast<double>(sample_.heading)};
+    const Camera camera(egoPose, origin_, cameraParams());
+    QMatrix4x4 m;
+    std::memcpy(m.data(), camera.matrix().data(), sizeof(float) * 16); // both column-major
+    root->setMatrix(m);
 
-    // 5. Ego car. Turn signals blink at 1.4 Hz on simulation time, so a paused sim stops blinking.
-    scratch_.clear();
+    // 5. Cars: traffic plus the ego car. Turn signals blink at 1.4 Hz on simulation time, so a
+    //    paused sim stops blinking.
+    cars_.clear();
+    for (std::size_t i = 0; i < sample_.objectCount; ++i) {
+        cars_.push_back(solidCarFor(sample_.objects[i]));
+    }
     {
-        MeshBuilder mb(scratch_, origin_);
-        VehicleAppearance look;
+        SolidCar me;
+        me.pose = egoPose;
+        VehicleAppearance& look = me.look;
+        look.body = Rgba{236, 239, 243, 255};
+        look.glass = Rgba{30, 36, 46, 255};
         look.roadWheelAngle = static_cast<double>(sample_.steeringWheelDeg) / 15.0 * std::numbers::pi / 180.0;
         const bool blinkOn = std::fmod(sample_.simTimeS, 0.7) < 0.35;
         look.lights.braking = sample_.brake > 0.05F || (sample_.speedMps < 0.1F && sample_.gear == Gear::Drive);
         look.lights.leftSignalOn = blinkOn && sample_.turnSignal == TurnSignal::Left;
         look.lights.rightSignalOn = blinkOn && sample_.turnSignal == TurnSignal::Right;
         look.lights.reversing = sample_.gear == Gear::Reverse;
-        appendVehicleMesh(mb, Pose2{ego, static_cast<double>(sample_.heading)}, look);
+        cars_.push_back(me);
     }
-    upload(root->ego, scratch_);
+    scratch_.clear();
+    buildVehicleShadows(cars_, origin_, scratch_);
+    upload(root->shadows, scratch_);
 
-    // 6. Camera: heading-up chase view centred on the car.
-    //    screen = T(anchor) * S(ppm, -ppm) * R(90deg - heading) * T(-(ego - origin))
-    //    The y flip turns world "north-up" into screen "y-down"; the rotation puts the car's
-    //    heading at screen-up.
-    QMatrix4x4 m;
-    m.translate(static_cast<float>(width() * 0.5), static_cast<float>(height() * egoAnchorY_));
-    m.scale(static_cast<float>(pixelsPerMeter_), static_cast<float>(-pixelsPerMeter_));
-    m.rotate(static_cast<float>(90.0 - static_cast<double>(sample_.heading) * 180.0 / std::numbers::pi), 0.0F, 0.0F,
-             1.0F);
-    m.translate(static_cast<float>(-(ego.x - origin_.x)), static_cast<float>(-(ego.y - origin_.y)));
-    root->setMatrix(m);
+    SolidShading shading;
+    shading.eye = camera.eye();
+    posts_.clear();
+    if (tilt_ > 0.0) {
+        roadsidePosts(*road_, egoS - 30.0, egoS + 260.0, 25.0, posts_);
+    }
+    solids_.clear();
+    buildSceneSolids(cars_, posts_, origin_, shading, solids_);
+    upload(root->cars, solids_);
     return root;
 }
 

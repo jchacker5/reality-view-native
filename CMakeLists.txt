@@ -20,8 +20,11 @@ include(cmake/ProjectOptions.cmake)
 
 # The core library is Qt-free. Qt is only needed for the app and for the Qt Test runner.
 if(RVN_BUILD_APP)
-    find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Quick QuickControls2)
-    qt_standard_project_setup(REQUIRES 6.5)
+    find_package(Qt6 6.6 REQUIRED COMPONENTS Core Gui Quick QuickControls2)
+    # QRhi (GPU readback for --record) is a semi-public API; since Qt 6.9 its target is opt-in.
+    set(QT_NO_PRIVATE_MODULE_WARNING ON)
+    find_package(Qt6 QUIET COMPONENTS GuiPrivate)
+    qt_standard_project_setup(REQUIRES 6.6)
 endif()
 if(RVN_BUILD_TESTS)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Core Test)

@@ -47,6 +47,13 @@ AppContext::AppContext(const AppOptions& options, QObject* parent) : QObject(par
     } else {
         SimConfig cfg;
         cfg.seed = options.seed;
+        if (options.denseTraffic) {
+            cfg.trafficCount = 8;
+            cfg.trafficFirstM = -35.0; // some start behind and beside the car
+            cfg.trafficSpacingM = 16.0;
+            cfg.trafficMinSpeedMps = 21.0; // mostly slower than the 65 mph cruise, so it overtakes
+            cfg.trafficMaxSpeedMps = 27.0;
+        }
         source = std::make_unique<DriveSimulator>(cfg);
     }
     worker_ = std::make_unique<TelemetryWorker>(std::move(source), options.publishRateHz);

@@ -17,7 +17,10 @@ implements it, so it can be demonstrated live as well as explained.
 - **Draw into the scene graph directly.** `VehicleSceneItem::updatePaintNode` builds geometry
   nodes. There is no QPainter rasterization and no per-object QML item.
 - **Cache what doesn't change.** The 26k-vertex road is rebuilt every 150 m. Between rebuilds,
-  motion is one matrix on a `QSGTransformNode`.
+  motion is one matrix on a `QSGTransformNode`. That matrix is a full perspective camera, so
+  the GPU projects the cached road. Only about 1.6k vertices of 3D cars and posts are rebuilt
+  each frame, because their culling, shading and draw order depend on the camera. That takes
+  about 10 µs.
 - **Budget, then measure.** The frame budget is 16.7 ms at 60 Hz and 8.3 ms at 120 Hz. Our
   render-side sync costs about 0.2 ms, measured live and in `--benchmark-seconds`.
 - **Batch-friendly geometry.** There is one vertex format and one material type, so the batch
@@ -25,7 +28,10 @@ implements it, so it can be demonstrated live as well as explained.
 
 **Trade-off:** custom scene-graph code is more work than QML `Shape` or `Canvas`, and it's
 harder for designers to tweak. For the high-frequency, high-vertex-count part of the screen it
-pays for itself. Static chrome stays in QML.
+pays for itself. Static chrome stays in QML. The same reasoning applies to 3D: I got a real
+perspective view out of the 2D scene graph instead of adding Qt Quick 3D. The cost is
+CPU-side depth sorting, which is exact here because cars never intersect
+([ARCHITECTURE.md](ARCHITECTURE.md#3d-without-a-3d-engine)).
 
 ---
 
@@ -164,7 +170,8 @@ this class of bug by handing render-thread timings over through an SPSC queue.
 
 ## Live demo script (5 minutes)
 
-1. **Launch.** The car is on Autopilot with traffic. Point out fps, p99, sync cost and RSS.
+1. **Launch.** The perspective chase camera follows the car on Autopilot in traffic (add
+   `--demo` for a scripted 30 s run). Point out fps, p99, sync cost and RSS.
 2. **Lane change.** Press `Q`. The signal blinks, the planned path shifts, the car merges, and
    the signal cancels itself.
 3. **Driver override.** Press `S`. Autopilot disengages to Standby. Drive manually with `WASD`.
@@ -172,7 +179,10 @@ this class of bug by handing render-thread timings over through an SPSC queue.
 5. **Break the backend.** Press *Stall 3 s*. The car freezes, the stale banner appears, and
    the UI stays at full frame rate.
 6. **Lose data.** Press *Drop 30%*. The gap counter climbs and the picture stays smooth.
-7. **Show the code** behind each step: `spsc_ring_buffer.hpp`,
-   `TelemetryWorker::run`, and `VehicleSceneItem::updatePaintNode`.
-8. **Change something live**, such as lane width, the trail colour or the IDM time headway.
+7. **Fly the camera.** Press `T`. One camera model flies continuously up to the top-down map
+   and back, keeping the car in frame.
+8. **Show the code** behind each step: `spsc_ring_buffer.hpp`,
+   `TelemetryWorker::run`, `VehicleSceneItem::updatePaintNode`, and `Camera` (one matrix, z row
+   zeroed).
+9. **Change something live**, such as lane width, the trail colour or the IDM time headway.
    Rebuild, and run the tests.

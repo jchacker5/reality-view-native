@@ -15,8 +15,12 @@ namespace rvn {
 struct SimConfig {
     std::uint64_t seed{7};
     int trafficCount{7};
-    double cruiseSpeedMps{29.0}; ///< ~65 mph
-    bool startEngaged{true};     ///< start rolling on Autopilot so the demo moves immediately
+    double trafficFirstM{80.0};   ///< first agent this far ahead of the start
+    double trafficSpacingM{55.0}; ///< mean initial gap between agents
+    double trafficMinSpeedMps{24.0};
+    double trafficMaxSpeedMps{31.0}; ///< the fast (rightmost-index) lane adds 2.5 m/s
+    double cruiseSpeedMps{29.0};     ///< ~65 mph
+    bool startEngaged{true};         ///< start rolling on Autopilot so the demo moves immediately
     GeoOrigin origin{};
     VehicleParams vehicle{};
     IdmParams accIdm{};

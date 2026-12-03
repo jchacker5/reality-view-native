@@ -8,32 +8,49 @@ Item {
     required property VehicleViewModel vehicle
     required property FrameMonitor monitor
     property bool tilted: true
+    readonly property color fogColor: "#1e2530" // must match SolidShading::fog
     clip: true
 
     function zoomBy(factor) {
         scene.pixelsPerMeter = Math.max(2, Math.min(40, scene.pixelsPerMeter * factor))
     }
 
+    // Ground colour below the horizon; the sky gradient above it fades in with the tilt.
     Rectangle { anchors.fill: parent; color: "#0e1014" }
+    Rectangle {
+        visible: scene.horizonY > 0
+        opacity: scene.tilt
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: Math.max(0, scene.horizonY + 2)
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: "#0b0e13" }
+            GradientStop { position: 1.0; color: view.fogColor }
+        }
+    }
 
-    // Oversized so the tilted plane still covers the viewport.
     VehicleSceneItem {
         id: scene
         vehicle: view.vehicle
-        width: view.width * 1.9
-        height: view.height * 1.9
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: -view.height * 0.12
-        egoAnchorY: 0.76
+        anchors.fill: parent
+        egoAnchorY: 0.70
         pixelsPerMeter: 11
+        showTrail: tilt < 0.5 // from the chase camera the trail is just a stripe under the car
+        tilt: view.tilted ? 1 : 0
+        Behavior on tilt { NumberAnimation { duration: 1400; easing.type: Easing.InOutQuad } }
+    }
 
-        transform: Rotation {
-            origin.x: scene.width / 2
-            origin.y: scene.height * 0.76
-            axis { x: 1; y: 0; z: 0 }
-            angle: view.tilted ? 52 : 0
-            Behavior on angle { NumberAnimation { duration: 450; easing.type: Easing.OutCubic } }
+    // Distance haze: the far road dissolves into the horizon colour instead of ending at a
+    // hard edge. Cars get the same fog colour on the CPU, so they fade in consistently.
+    Rectangle {
+        visible: scene.horizonY > 0
+        opacity: scene.tilt
+        anchors { left: parent.left; right: parent.right }
+        y: scene.horizonY - 1
+        height: view.height * 0.16
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: view.fogColor }
+            GradientStop { position: 0.35; color: Qt.rgba(0.118, 0.145, 0.188, 0.55) }
+            GradientStop { position: 1.0; color: "transparent" }
         }
     }
 

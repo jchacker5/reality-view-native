@@ -10,6 +10,8 @@ ApplicationWindow {
     property bool startTilted: true
     property bool showPanel: true
 
+    function toggleView() { scene.tilted = !scene.tilted }
+
     width: 1480
     height: 900
     minimumWidth: 1100
@@ -34,7 +36,7 @@ ApplicationWindow {
         focus: true
         vehicle: root.vehicle
         onZoomRequested: (factor) => scene.zoomBy(factor)
-        onTiltToggled: scene.tilted = !scene.tilted
+        onTiltToggled: root.toggleView()
         onPanelToggled: root.showPanel = !root.showPanel
     }
 

@@ -39,6 +39,23 @@ $ reality-view-native --benchmark-seconds 5 --rate 4000
 fps 110.8 | p50 8.35 ms | p95 16.7 ms | p99 25.0 ms | sync 0.09 ms | RSS 146 MB
 ```
 
+### Perspective 3D view
+
+The chase camera was switched from a QML tilt to a real perspective camera with 3D cars. That
+added about 10 µs of CPU per frame (`rvn_bench`: camera, culling, shading, fog and sorting for
+9 cars and 24 posts, 1.6k vertices) and no measurable frame-rate cost:
+
+```
+$ reality-view-native --benchmark-seconds 8                # 3D chase view
+fps 120.0 | p99 11.6 ms | sync 0.20 ms | RSS 147 MB
+$ reality-view-native --view 2d --benchmark-seconds 8      # top-down map
+fps 120.0 |               sync 0.20 ms | RSS 149 MB
+$ reality-view-native --demo --benchmark-seconds 120       # 4 loops: dense traffic, 4 kHz, stalls, camera flights
+fps 120.0 | p99 8.8 ms  | sync 0.22 ms
+$ reality-view-native --demo --record demo.mp4             # while recording 60 fps video
+fps 115-120 on the Performance card; 8-15 of ~1800 video frames dropped
+```
+
 ### Reading these numbers
 
 - **Telemetry rate doesn't affect the frame rate.** Going 16× from 240 Hz to 4 kHz leaves fps
@@ -143,8 +160,18 @@ Memory is bounded by construction. The app has:
   points (about 150 KB) however long the drive. `tst_road` checks the bound over 200 km, and
   `tst_drive_simulator` over a 10-minute drive.
 
-RSS stays flat at about 146 MB during long runs; the Performance card shows current and peak.
-Most of it is Qt, Metal and font caches. To verify there are no leaks:
+RSS starts at about 146 MB, and the Performance card shows current and peak. Most of it is Qt,
+Metal and font caches. In `--demo` RSS steps up once, at the scripted manual takeover:
+
+- **The step:** +25 MB on the previous renderer and +60–85 MB on the 3D one. RSS then stays
+  flat at about 230 MB across a 120 s, four-loop run.
+- **Not the heap:** `vmmap --summary` before and after the step shows the malloc heap flat at
+  about 40 MB (+1.3 MB), and no growth in IOSurface or IOAccelerator. The step is how macOS
+  attributes resident pages to the process, not a leak.
+- **Peak readings vary from run to run.** One 120 s run peaked at 404 MB and ended at 172 MB.
+- **Recording** adds four 21 MB readback buffers while it runs.
+
+To check for leaks:
 
 ```sh
 # macOS

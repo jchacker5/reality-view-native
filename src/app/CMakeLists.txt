@@ -15,6 +15,7 @@ qt_add_qml_module(rvn_ui
         app_context.cpp app_context.hpp
         demo_director.cpp demo_director.hpp
         frame_monitor.cpp frame_monitor.hpp
+        frame_recorder.cpp frame_recorder.hpp
         sparkline_item.cpp sparkline_item.hpp
         vehicle_scene_item.cpp vehicle_scene_item.hpp
         vehicle_view_model.cpp vehicle_view_model.hpp
@@ -37,7 +38,7 @@ qt_add_qml_module(rvn_ui
 target_include_directories(rvn_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(rvn_ui
     PUBLIC rvn::core Qt6::Core Qt6::Gui Qt6::Quick Qt6::QuickControls2
-    PRIVATE rvn_options)
+    PRIVATE rvn_options Qt6::GuiPrivate)
 
 qt_add_executable(reality-view-native main.cpp)
 target_compile_definitions(reality-view-native PRIVATE RVN_VERSION="${PROJECT_VERSION}")

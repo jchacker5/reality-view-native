@@ -83,8 +83,9 @@ it under ThreadSanitizer.
 ## Rendering
 
 `VehicleSceneItem` is a `QQuickItem` with `ItemHasContents`. It builds its own scene-graph
-subtree: one `QSGTransformNode` (the camera) over five `QSGGeometryNode`s for road, planned
-path, trail, traffic and ego car.
+subtree: one `QSGTransformNode` (the camera) over five `QSGGeometryNode`s, drawn in order: road,
+planned path, trail, contact shadows, and one node of 3D solids (traffic, ego car and roadside
+posts).
 
 **Sync contract.** `updatePaintNode` runs on the render thread while the GUI thread is blocked.
 It is the only moment both threads touch the item, so it may read GUI-owned members without a
@@ -98,24 +99,14 @@ extending the road, also happens there.
 |---|---|---|
 | Road (surface, shoulders, edges, dashed lanes) | ~26k vertices | Every **150 m**, not every frame |
 | Camera | 1 matrix | Every frame |
-| Ego car, traffic, planned path | ~100–1000 vertices | Every frame |
-| Trail | ≤ 2048 points | Every frame |
+| Cars and posts (3D, culled, shaded, sorted) | ~1.6k vertices | Every frame (~10 µs) |
+| Planned path, shadows, trail | ≤ 2048 points | Every frame |
 
-Between road rebuilds, motion is a single matrix change on the transform node. Dynamic meshes
-are built into a reused `std::vector` and uploaded with one `memcpy`.
-`ColoredVertex` is static-asserted to be byte-compatible with `QSGGeometry::ColoredPoint2D`.
-Dynamic geometry is tagged `StreamPattern` and the road `StaticPattern`. Every mesh uses the
-same vertex format and material type, so Qt's batch renderer can merge them.
-
-**Camera transform** (heading-up chase view):
-
-```
-screen = T(anchor) · S(ppm, −ppm) · R(90° − heading) · T(−(ego − origin))
-```
-
-The y-flip maps world north-up to screen y-down. The rotation puts the car's heading at
-screen-up. The 3D look is a Qt Quick `Rotation` about the x axis, which applies a projective
-transform at no extra cost.
+Between road rebuilds the road mesh never changes: motion is a single matrix change on the
+transform node. Dynamic meshes are built into a reused `std::vector` and uploaded with one
+`memcpy`. `ColoredVertex` is static-asserted to be byte-compatible with
+`QSGGeometry::ColoredPoint2D`, and `ColoredVertex3` adds z for the solids. Dynamic geometry is
+tagged `StreamPattern` and the road `StaticPattern`.
 
 **Floating origin.** World positions are `double`. Vertices are `float` offsets from an origin
 re-based on every road rebuild. A float has 24 mantissa bits, so at 100 km from the origin it
@@ -124,6 +115,61 @@ into a drive and checks that every vertex stays within ±300 m.
 
 **Premultiplied alpha.** `QSGVertexColorMaterial` expects premultiplied colours, so the mesh
 builders emit them (`Rgba::premultiplied`, unit-tested).
+
+### 3D without a 3D engine
+
+The chase view uses real perspective, not a tilted plane. `Camera` (Qt-free, in `src/core`) is a
+pinhole camera written as **one 4x4 matrix**. It maps floating-origin metres straight to
+homogeneous pixels, `(x·w, y·w, 0, w)`, where `w` is the depth along the view axis. The
+renderer copies the matrix into the `QSGTransformNode`, so the GPU does the projection.
+
+- **The z row is zero on purpose.** Qt Quick's 2D renderer has no depth buffer for this
+  content, so z is unused. Flattening it keeps every vertex in front of the camera inside the
+  clip volume, and the GPU still clips anything with `w ≤ 0` (behind the eye). That lets the
+  250 m of road behind the car stay in the cached mesh. `QMatrix4x4::projectedRotate`, which
+  the old tilt used, flattens z the same way.
+- **The CPU handles depth.** Cars and posts are convex low-poly solids. Each face is culled if
+  it faces away from the eye, and every object is sorted far to near (the painter's algorithm,
+  which is exact for objects that don't intersect). Lighting and distance fog are baked into
+  the vertex colours: one directional light with flat shading. That way a single vertex-colour
+  material still draws everything.
+- **One camera serves both 2D and 3D.** `tilt`, from 0 to 1, orbits a target point on the
+  ground:
+  - At 0 the camera looks straight down from exactly the height that gives `pixelsPerMeter`.
+    That reproduces the old top-down map pixel for pixel on the ground.
+  - At 1 the camera sits behind and above the car.
+  - In between, distance is interpolated geometrically and the target moves with it. The
+    2D/3D switch is a continuous camera flight that keeps the car in frame; `tst_camera`
+    checks 41 steps.
+- **The sky and haze are two QML gradients** positioned at `horizonY`, which the item computes
+  from the camera rig. The CPU fades cars to the same colour, so the far road and far traffic
+  dissolve together instead of ending at a hard edge.
+
+Approaches considered, in the order tried:
+
+| Approach | Result |
+|---|---|
+| QML `Rotation` on the flat map (the original) | The perspective distance is fixed at 1024 px, so the camera can't get low. Cars stay flat like stickers, and the road ends at a hard edge |
+| The same, steeper and zoomed in | Better, but cars are still flat and there is no horizon |
+| **Perspective matrix in the scene graph, plus CPU-sorted solids** | A real horizon, solid cars, no new dependency, and 2D/3D on one code path. **Chosen.** |
+| Qt Quick 3D | Real lighting and shadows, but it adds a module to every CI platform and a second renderer for one view. Not needed |
+
+### Recording without screen capture
+
+`--record` (`FrameRecorder`) captures only this window's pixels. Screen capture would also pick
+up anything else on the screen.
+
+1. **Render thread.** On `afterRendering` (`DirectConnection`), once per video frame on the
+   wall clock, it queues an asynchronous `QRhi` readback of the swapchain back buffer.
+2. **Buffer pool.** Each readback goes into a fixed pool of four buffers that are reused, so
+   steady-state recording doesn't allocate.
+3. **Writer thread.** It pipes completed frames to ffmpeg, which runs the hardware H.264
+   encoder.
+4. **If the encoder falls behind**, the pool runs dry and frames are dropped and counted. The
+   render thread never waits.
+5. **Shared state.** The two threads share only a small free-list and ready-queue behind a
+   mutex. Nothing holds it across I/O or a Qt call; the rule comes from the deadlock described
+   in [DESIGN_QA.md](DESIGN_QA.md).
 
 ## Ownership and lifetimes
 
@@ -170,8 +216,9 @@ libc++ and libstdc++. The simulator uses a fixed time step. As a result:
 - **Use a triple-buffered "latest value" slot alongside the queue** for consumers that only want
   the newest state. It costs O(1) memory instead of a 4096-slot ring, at the price of losing the
   intermediate samples the trail uses.
-- **Add a Quick3D (or custom RHI) renderer** behind the same snapshot interface, reusing the
-  splat assets from Open Tesla Reality View.
+- **Add a Qt Quick 3D (or custom RHI) renderer** behind the same snapshot interface. It would
+  bring real lighting, shadows and a depth buffer, and reuse the splat assets from Open Tesla
+  Reality View. The current perspective view takes the scene-graph path as far as it goes.
 - **Decode proprietary OEM telemetry**: `CanTelemetrySource` already plugs DBC-decoded CAN
   frames (SocketCAN on Linux or `candump` logs cross-platform) into `TelemetrySource`; the
   original project's SEI decoder can plug in behind the same interface.

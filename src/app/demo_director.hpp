@@ -11,7 +11,7 @@ class VehicleViewModel;
 
 /// Plays a deterministic 30 s demonstration sequence through VehicleViewModel: Autopilot in
 /// traffic, a left lane change, manual braking/throttle takeover, 4 kHz telemetry coalescing,
-/// and a 3 s producer stall.
+/// a 3 s producer stall, and a 3D -> 2D -> 3D camera flight.
 class DemoDirector : public QObject {
     Q_OBJECT
 public:
@@ -25,6 +25,8 @@ public:
 
 signals:
     void cycleCompleted();
+    /// Ask the UI to switch between the chase camera and the top-down map.
+    void viewToggleRequested();
 
 private:
     void scheduleNext();
