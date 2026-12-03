@@ -199,13 +199,17 @@ int main(int argc, char* argv[]) {
         QTimer::singleShot(600, recorder.get(), &rvn::FrameRecorder::start);
         QTimer::singleShot(600 + seconds * 1000, &app, [&recorder] {
             recorder->stop();
-            std::printf("recorded %d frames (%d dropped)\n", recorder->framesWritten(), recorder->framesDropped());
-            std::fflush(stdout);
             QCoreApplication::quit();
         });
     }
 
-    const int rc = QGuiApplication::exec();
+    int rc = QGuiApplication::exec();
+    if (recorder) {
+        const bool ok = recorder->finish();
+        std::fprintf(ok ? stdout : stderr, "%s %d frames (%d dropped)\n", ok ? "recorded" : "recording failed after",
+                     recorder->framesWritten(), recorder->framesDropped());
+        rc = ok ? rc : 1;
+    }
     engine.clearComponentCache();
     return rc;
 }

@@ -36,8 +36,11 @@ public:
 
     void attach(QQuickWindow* window);
     void start();
-    /// Stop capturing; the file is finalised when the recorder is destroyed.
+    /// Stop capturing (render thread may keep running).
     void stop();
+    /// Stop, flush the remaining frames and wait for ffmpeg to finalise the file. Returns true
+    /// only if the encoder started, accepted every frame and exited cleanly. Idempotent.
+    [[nodiscard]] bool finish();
 
     [[nodiscard]] int framesWritten() const { return written_.load(); }
     [[nodiscard]] int framesDropped() const { return dropped_.load(); }
@@ -63,6 +66,7 @@ private:
     std::vector<std::size_t> free_; ///< slots available for a new readback
     std::deque<std::size_t> ready_; ///< completed readbacks, in order, waiting for the writer
     bool done_{false};
+    bool encoderOk_{false}; ///< written by the writer thread, read after it is joined
     std::thread writer_;
 };
 

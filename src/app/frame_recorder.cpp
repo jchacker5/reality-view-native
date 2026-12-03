@@ -9,6 +9,11 @@
 #include <cstdlib>
 #include <string>
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <csignal>
+#include <sys/wait.h>
+#endif
+
 namespace rvn {
 namespace {
 
@@ -40,6 +45,12 @@ struct FrameRecorder::Slot {
 FrameRecorder::FrameRecorder(QString outputPath, int fps, QObject* parent)
     : QObject(parent), path_(std::move(outputPath)), fps_(std::clamp(fps, 1, 120)),
       slots_(std::make_unique<Slot[]>(kSlots)) {
+#if defined(__unix__) || defined(__APPLE__)
+    // If ffmpeg cannot start or exits early, writing to its pipe raises SIGPIPE, which would
+    // kill the app. Ignore it (only when recording) so the write fails with EPIPE and the
+    // failure is reported. Blocking it on the writer thread alone is not enough on macOS.
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     free_.reserve(kSlots);
     for (std::size_t i = 0; i < kSlots; ++i) {
         free_.push_back(kSlots - 1 - i);
@@ -48,13 +59,20 @@ FrameRecorder::FrameRecorder(QString outputPath, int fps, QObject* parent)
 }
 
 FrameRecorder::~FrameRecorder() {
+    static_cast<void>(finish());
+}
+
+bool FrameRecorder::finish() {
     stop();
-    {
-        const std::lock_guard lock(mutex_);
-        done_ = true;
+    if (writer_.joinable()) {
+        {
+            const std::lock_guard lock(mutex_);
+            done_ = true;
+        }
+        cv_.notify_all();
+        writer_.join();
     }
-    cv_.notify_all();
-    writer_.join();
+    return encoderOk_;
 }
 
 void FrameRecorder::attach(QQuickWindow* window) {
@@ -63,6 +81,12 @@ void FrameRecorder::attach(QQuickWindow* window) {
 }
 
 void FrameRecorder::start() {
+    // The encoder's input size is fixed by the first frame, so hold the window at its current
+    // size for the duration of the recording rather than silently dropping resized frames.
+    if (window_) {
+        window_->setMinimumSize(window_->size());
+        window_->setMaximumSize(window_->size());
+    }
     capturing_.store(true);
 }
 
@@ -121,6 +145,8 @@ void FrameRecorder::onAfterRendering() {
 
 void FrameRecorder::writerLoop() {
     std::FILE* pipe = nullptr;
+    bool failed = false; // the encoder could not start or stopped accepting frames
+    bool warnedResize = false;
     QSize size;
     for (;;) {
         std::size_t index = 0;
@@ -136,7 +162,14 @@ void FrameRecorder::writerLoop() {
         Slot& slot = slots_[index];
         const QRhiReadbackResult& r = slot.result;
         const auto expected = static_cast<qsizetype>(r.pixelSize.width()) * r.pixelSize.height() * 4;
-        bool ok = r.data.size() == expected && (pipe == nullptr || r.pixelSize == size);
+        bool ok = !failed && r.data.size() == expected;
+        if (ok && pipe != nullptr && r.pixelSize != size) {
+            ok = false; // e.g. moved to a screen with another pixel ratio; start() locks the size
+            if (!warnedResize) {
+                warnedResize = true;
+                std::fprintf(stderr, "recorder: window pixel size changed; dropping frames until it returns\n");
+            }
+        }
         if (ok && pipe == nullptr) {
             size = r.pixelSize;
             const char* ffmpeg = std::getenv("RVN_FFMPEG");
@@ -151,24 +184,42 @@ void FrameRecorder::writerLoop() {
             if (pipe == nullptr) {
                 std::fprintf(stderr, "recorder: could not start ffmpeg\n");
                 ok = false;
+                failed = true;
             }
         }
-        if (ok) {
-            for (int i = 0; i < slot.repeats; ++i) {
-                std::fwrite(r.data.constData(), 1, static_cast<std::size_t>(r.data.size()), pipe);
-                written_.fetch_add(1);
+        int repeatsLeft = slot.repeats;
+        const auto bytes = static_cast<std::size_t>(r.data.size());
+        while (ok && repeatsLeft > 0) {
+            if (std::fwrite(r.data.constData(), 1, bytes, pipe) != bytes) {
+                std::fprintf(stderr, "recorder: ffmpeg stopped accepting frames\n");
+                ok = false;
+                failed = true;
+                break;
             }
-        } else {
-            dropped_.fetch_add(slot.repeats);
+            written_.fetch_add(1);
+            --repeatsLeft;
         }
+        dropped_.fetch_add(repeatsLeft);
         {
             const std::lock_guard lock(mutex_);
             free_.push_back(index);
         }
     }
     if (pipe != nullptr) {
-        ::pclose(pipe);
+        // pclose flushes and waits for ffmpeg; a non-zero status covers ffmpeg missing (the
+        // shell exits 127), an unwritable output path, or an encoder error.
+        const int status = ::pclose(pipe);
+        if (status != 0) {
+#if defined(__unix__) || defined(__APPLE__)
+            const int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#else
+            const int code = status;
+#endif
+            std::fprintf(stderr, "recorder: ffmpeg exited with code %d\n", code);
+            failed = true;
+        }
     }
+    encoderOk_ = pipe != nullptr && !failed;
 }
 
 } // namespace rvn
